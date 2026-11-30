@@ -760,7 +760,7 @@ impl Checker<'_, '_> {
 
     fn param_type(&self, i: usize) -> E {
         let Node::FVar(id) = self.tc.st.node(self.params[i]) else { unreachable!() };
-        self.tc.lctx[id as usize].0
+        self.tc.local_decl(id).0
     }
 
     fn has_ind_occ(&self, e: E) -> bool {
@@ -902,7 +902,7 @@ impl Checker<'_, '_> {
 
     fn fvar_type(&self, f: E) -> E {
         let Node::FVar(id) = self.tc.st.node(f) else { unreachable!() };
-        self.tc.lctx[id as usize].0
+        self.tc.local_decl(id).0
     }
 
     fn elim_only_at_zero(&mut self) -> R<bool> {
