@@ -23,15 +23,37 @@ fn check(text: &str) -> Result<certus_kernel::Report, String> {
     // So must checking that forgets intermediate terms all the time.
     let gc = with_tiny_collect_threshold(|| certus_kernel::check(&env, &closure.decls).map_err(|e| e.to_string()));
     same_verdict(&one, &gc, "collecting terms");
+    // And checking it as a stream, forgetting terms after every declaration.
+    let whole = text.to_string();
+    let open = move || -> Result<Box<dyn std::io::BufRead + Send>, String> {
+        Ok(Box::new(std::io::Cursor::new(whole.clone().into_bytes())))
+    };
+    for jobs in [1, 3] {
+        let streamed = certus_kernel::stream::check_stream_with(&open, jobs, 1).map_err(|e| e.to_string());
+        same_verdict(&one, &streamed, &format!("streaming on {jobs} threads"));
+    }
     one
 }
 
 fn same_verdict(one: &Result<certus_kernel::Report, String>, other: &Result<certus_kernel::Report, String>, how: &str) {
     match (one, other) {
         (Ok(a), Ok(b)) => assert_eq!((a.checked, a.native_nat_ops), (b.checked, b.native_nat_ops)),
-        (Err(a), Err(b)) => assert_eq!(a, b, "{how} gave a different error"),
+        (Err(a), Err(b)) => assert_eq!(without_ids(a), without_ids(b), "{how} gave a different error"),
         _ => panic!("{how} gave a different verdict: {:?} vs {:?}", one.is_ok(), other.is_ok()),
     }
+}
+
+/// `msg` with term ids (`E(42)`) blanked: they depend on how terms were
+/// numbered, which differs between ways of checking.
+fn without_ids(msg: &str) -> String {
+    let mut out = String::new();
+    let mut rest = msg;
+    while let Some(i) = rest.find("E(") {
+        out.push_str(&rest[..i + 2]);
+        rest = rest[i + 2..].trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Run `f` with term collection after every reduction that creates more than

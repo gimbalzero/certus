@@ -502,7 +502,20 @@ pub(crate) fn run_worker(shared: &Shared, mut st: Store, skip: usize) -> Worker 
             r.insert(key, (pos, t0));
         }
         crate::tc::MISSED_PROOF.with(|m| m.set(None));
-        let r = crate::tc::unless_missed_proof(check_todo(&mut TC::new(&mut st, &kenv, t.lparams.clone()), t));
+        // A panic is a bug in the kernel, not a verdict on the declaration:
+        // report it as such, naming the declaration, rather than abort the
+        // whole check. The worker stops, since its store may be inconsistent.
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::tc::unless_missed_proof(check_todo(&mut TC::new(&mut st, &kenv, t.lparams.clone()), t))
+        }))
+        .unwrap_or_else(|p| {
+            let what = p
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            Err(KError::Resource(format!("internal error in the kernel: {what}")))
+        });
         if let Err(e) = r {
             failure = Some((pos, CheckError::new((shared.name)(t.decl_name), e)));
             break;

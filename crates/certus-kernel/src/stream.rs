@@ -58,6 +58,9 @@ pub type Open<'a> = dyn Fn() -> Result<Box<dyn BufRead + Send>, String> + 'a;
 struct Survey {
     /// Bit `i`: expression `i` is referred to by a later declaration's records.
     reused: Vec<u64>,
+    /// Marked expressions before each word of `reused`, so that the marked
+    /// expressions can be numbered densely (`Survey::rank`).
+    rank: Vec<u32>,
     /// The specially treated names the export defines, by printed name.
     special: HashMap<String, NameId>,
 }
@@ -65,6 +68,23 @@ struct Survey {
 fn bit(v: &[u64], i: u32) -> bool {
     v.get(i as usize / 64).is_some_and(|w| w >> (i % 64) & 1 == 1)
 }
+
+impl Survey {
+    /// How many expressions are marked.
+    fn marked(&self) -> usize {
+        self.rank.last().map_or(0, |&r| r as usize + self.reused.last().map_or(0, |w| w.count_ones() as usize))
+    }
+
+    /// The number of marked expression `i` among the marked ones, if it is marked.
+    fn rank(&self, i: u32) -> Option<usize> {
+        let w = *self.reused.get(i as usize / 64)?;
+        let b = 1u64 << (i % 64);
+        (w & b != 0).then(|| self.rank[i as usize / 64] as usize + (w & (b - 1)).count_ones() as usize)
+    }
+}
+
+/// `Checker::kept` of an expression not kept (yet).
+const NOT_KEPT: E = E(u32::MAX);
 
 fn name_string(names: &[ex::Name], mut id: NameId) -> String {
     let mut parts = Vec::new();
@@ -165,7 +185,13 @@ fn survey(open: &Open, jobs: usize) -> Result<Survey, CheckError> {
         Ok(())
     })
     .map_err(|e| err("", e.to_string(), false))?;
-    Ok(Survey { reused, special })
+    let mut rank = Vec::with_capacity(reused.len());
+    let mut n = 0u32;
+    for w in &reused {
+        rank.push(n);
+        n += w.count_ones();
+    }
+    Ok(Survey { reused, rank, special })
 }
 
 /// Does a theorem of type `ty` conclude one of `heads` (`Acc …`, `WellFounded …`)?
@@ -193,8 +219,9 @@ struct Checker<'s> {
     consts: Arc<ConstTable>,
     builtins: Builtins,
     history: Vec<(usize, Builtins)>,
-    /// Term of each marked expression of an earlier batch, by export id.
-    kept: FxHashMap<u32, E>,
+    /// Term of each marked expression of an earlier batch, by its rank among
+    /// the marked expressions (`Survey::rank`), or `NOT_KEPT`.
+    kept: Vec<E>,
     /// Term of each expression of the current batch, from `batch_first` on.
     batch_first: u32,
     batch_map: Vec<E>,
@@ -247,9 +274,12 @@ impl<'s> Checker<'s> {
                 .copied()
                 .ok_or_else(|| "undefined expression".into());
         }
-        self.kept.get(&id).copied().ok_or_else(|| {
-            KError::Resource(format!("internal: expression {id} was not kept (the survey missed a reference)"))
-        })
+        match self.survey.rank(id).map(|r| self.kept[r]) {
+            Some(e) if e != NOT_KEPT => Ok(e),
+            _ => {
+                Err(KError::Resource(format!("internal: expression {id} was not kept (the survey missed a reference)")))
+            }
+        }
     }
 
     fn level(&mut self, levels: &[ex::Level], id: u32) -> L {
@@ -531,7 +561,8 @@ impl<'s> Checker<'s> {
             }
         }
         for (id, e) in marked {
-            self.kept.insert(id, fix(e));
+            let r = self.survey.rank(id).expect("marked");
+            self.kept[r] = fix(e);
         }
         self.batch_names.clear();
         self.batch_first += self.batch_map.len() as u32;
@@ -812,6 +843,14 @@ impl Checker<'_> {
 /// Check every declaration of the export `open` reads, without holding it
 /// (see the module documentation). `jobs` threads parse and type-check.
 pub fn check_stream(open: &Open, jobs: usize) -> Result<Report, CheckError> {
+    let batch = std::env::var("CERTUS_STREAM_BATCH").ok().and_then(|s| s.parse().ok()).unwrap_or(BATCH_TODOS);
+    check_stream_with(open, jobs, batch)
+}
+
+/// [`check_stream`], type-checking a batch once it has `batch_todos`
+/// declarations to check. Tests set 1, so that terms are forgotten after
+/// every declaration.
+pub fn check_stream_with(open: &Open, jobs: usize, batch_todos: usize) -> Result<Report, CheckError> {
     let start = Instant::now();
     let survey = survey(open, jobs)?;
     let surveyed = start.elapsed();
@@ -849,7 +888,7 @@ pub fn check_stream(open: &Open, jobs: usize) -> Result<Report, CheckError> {
         consts: Arc::default(),
         builtins: empty.clone(),
         history: vec![(0, empty)],
-        kept: FxHashMap::default(),
+        kept: vec![NOT_KEPT; survey.marked()],
         batch_first: 0,
         batch_map: Vec::new(),
         levels: Vec::new(),
@@ -874,8 +913,6 @@ pub fn check_stream(open: &Open, jobs: usize) -> Result<Report, CheckError> {
         decls_meta: Vec::new(),
     };
     c.persist = c.st.num_nodes();
-    // Tests set a tiny batch (1: compact after every declaration).
-    let batch_todos = std::env::var("CERTUS_STREAM_BATCH").ok().and_then(|s| s.parse().ok()).unwrap_or(BATCH_TODOS);
     let reader = open().map_err(|e| err("", e, false))?;
     let mut zone_meta = None;
     let res = ex::stream(reader, jobs, &mut |seen: &Streamed, items: Vec<Item>| {
