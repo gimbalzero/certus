@@ -490,16 +490,21 @@ impl<'s> Checker<'s> {
                 }
                 self.failure = Some((*p, e));
             }
-            for &(i, t) in &w.times {
-                if let Some((_, n)) = decl_names.iter().find(|(p, _)| *p == i) {
-                    self.times.push((name_of(*n), t));
-                }
+        }
+        // The slowest declarations so far (named only once ranked).
+        let mut slow: Vec<(usize, Duration)> = outs.iter().flat_map(|w| w.times.iter().copied()).collect();
+        let busy: Duration = slow.iter().map(|(_, t)| *t).sum();
+        slow.sort_unstable_by_key(|(_, t)| std::cmp::Reverse(*t));
+        for &(i, t) in slow.iter().take(5) {
+            if let Some(n) = todo_names.get(&i) {
+                self.times.push((name_of(*n), t));
             }
         }
         self.times.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
         self.times.truncate(5);
         self.st = Store::unfreeze(base).unwrap_or_else(|_| panic!("the workers have finished"));
         let checked_in = t_check.elapsed();
+        let utilization = busy.as_secs_f64() / (checked_in.as_secs_f64() * jobs as f64).max(1e-9);
         let t_compact = Instant::now();
         self.compact();
         self.phase[1] += checked_in;
@@ -507,13 +512,14 @@ impl<'s> Checker<'s> {
         self.batch_pos = self.pos;
         if self.progress {
             eprintln!(
-                "certus: batch {}: {} declarations checked, {} terms kept, {:.1} s (checking {:.1} s, compacting {:.1} s so far)",
+                "certus: batch {}: {} declarations checked, {} terms kept, {:.1} s (checking {:.1} s, compacting {:.1} s so far; threads busy {:.0}% of this batch's check)",
                 self.batches,
                 self.pos,
                 self.persist,
                 self.started.elapsed().as_secs_f64(),
                 self.phase[1].as_secs_f64(),
-                self.phase[2].as_secs_f64()
+                self.phase[2].as_secs_f64(),
+                100.0 * utilization
             );
         }
     }
