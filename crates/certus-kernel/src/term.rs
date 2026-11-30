@@ -88,10 +88,40 @@ impl Tables {
     /// Append `n`, which is not there yet, and index it.
     fn push(&mut self, n: Node, info: Info) {
         let i = u32::try_from(self.nodes.len()).expect("term store full");
+        grow(&mut self.nodes);
+        grow(&mut self.info);
         self.nodes.push(n);
-        self.info.push(info);
+        let lbr = if info.lbr < LBR_BIG {
+            info.lbr
+        } else {
+            self.big_lbr.insert(i, info.lbr);
+            LBR_BIG
+        };
+        self.info.push(lbr | u32::from(info.has_fvar) << 30 | u32::from(info.has_lparam) << 31);
         let nodes = &self.nodes;
         self.map.insert_unique(node_hash(&n), i, |&j| node_hash(&nodes[j as usize]));
+    }
+
+    #[inline(always)]
+    fn info_at(&self, i: usize) -> Info {
+        let w = self.info[i];
+        let lbr = match w & LBR_BIG {
+            LBR_BIG => self.big_lbr[&(i as u32)],
+            l => l,
+        };
+        Info { lbr, has_fvar: w >> 30 & 1 == 1, has_lparam: w >> 31 == 1 }
+    }
+
+    /// Forget the nodes from position `from` on (their index entries first).
+    fn truncate(&mut self, from: usize) {
+        for i in from..self.nodes.len() {
+            self.unindex(i as u32);
+        }
+        self.nodes.truncate(from);
+        self.info.truncate(from);
+        if !self.big_lbr.is_empty() {
+            self.big_lbr.retain(|&i, _| (i as usize) < from);
+        }
     }
 
     /// Forget the index entry of the node at position `i`.
@@ -103,6 +133,19 @@ impl Tables {
     }
 }
 
+/// `Tables::info`: an `lbr` this large is kept aside.
+const LBR_BIG: u32 = (1 << 30) - 1;
+
+/// Make room for one more element. Term tables reach hundreds of millions
+/// of entries, so past a million they grow by a quarter, not double, which
+/// would leave up to half their memory unused.
+#[inline(always)]
+fn grow<T>(v: &mut Vec<T>) {
+    if v.len() == v.capacity() && v.len() >= 1 << 20 {
+        v.reserve_exact(v.len() / 4);
+    }
+}
+
 /// End of a `nat_next` chain.
 const NO_NAT: u32 = u32::MAX;
 
@@ -110,7 +153,11 @@ const NO_NAT: u32 = u32::MAX;
 #[derive(Default)]
 struct Tables {
     nodes: Vec<Node>,
-    info: Vec<Info>,
+    /// Each node's `Info` in 32 bits: `lbr` in the low 30 (`LBR_BIG`: see
+    /// `big_lbr`), then `has_fvar`, then `has_lparam`.
+    info: Vec<u32>,
+    /// `lbr` of the nodes whose `lbr` does not fit in 30 bits.
+    big_lbr: FxHashMap<u32, u32>,
     /// Hash-consing index: the position in `nodes` of every node, found by
     /// the node's hash and compared against `nodes`, so that each node is
     /// stored once rather than again as a map key.
@@ -275,11 +322,7 @@ impl Store {
         keep.sort_unstable();
         let kept: Vec<(E, Node)> = keep.iter().map(|&x| (x, self.node(x))).collect();
         let from = (w.0 - self.nb) as usize;
-        for i in from..self.own.nodes.len() {
-            self.own.unindex(i as u32);
-        }
-        self.own.nodes.truncate(from);
-        self.own.info.truncate(from);
+        self.own.truncate(from);
         let mut moved: FxHashMap<E, E> = FxHashMap::default();
         let m = |moved: &FxHashMap<E, E>, e: E| if e < w { e } else { moved[&e] };
         for (old, n) in kept {
@@ -600,10 +643,8 @@ impl Store {
     #[inline(always)]
     pub fn info(&self, e: E) -> Info {
         // Ids below the base's length wrap around to indices past the end.
-        match self.own.info.get(e.0.wrapping_sub(self.nb) as usize) {
-            Some(&x) => x,
-            None => self.base.info[e.0 as usize],
-        }
+        let i = e.0.wrapping_sub(self.nb) as usize;
+        if i < self.own.info.len() { self.own.info_at(i) } else { self.base.info_at(e.0 as usize) }
     }
 
     pub fn nat(&mut self, n: BigUint) -> E {
