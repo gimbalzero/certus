@@ -481,6 +481,7 @@ pub(crate) fn run_worker(shared: &Shared, mut st: Store, skip: usize) -> Worker 
     let mut times: Vec<(usize, Duration)> = Vec::new();
     let mut failure = None;
     let mut peak = st.num_nodes();
+    let mut carry = crate::tc::Carry::default();
     loop {
         // Positions are taken in increasing order, so every position before
         // a failure is taken (and checked) by some worker.
@@ -506,7 +507,12 @@ pub(crate) fn run_worker(shared: &Shared, mut st: Store, skip: usize) -> Worker 
         // report it as such, naming the declaration, rather than abort the
         // whole check. The worker stops, since its store may be inconsistent.
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            crate::tc::unless_missed_proof(check_todo(&mut TC::new(&mut st, &kenv, t.lparams.clone()), t))
+            let mut tc = TC::with_carry(&mut st, &kenv, t.lparams.clone(), std::mem::take(&mut carry));
+            let r = check_todo(&mut tc, t);
+            if r.is_ok() && crate::tc::MISSED_PROOF.with(|m| m.get().is_none()) {
+                carry = tc.into_carry();
+            }
+            crate::tc::unless_missed_proof(r)
         }))
         .unwrap_or_else(|p| {
             let what = p
@@ -523,7 +529,9 @@ pub(crate) fn run_worker(shared: &Shared, mut st: Store, skip: usize) -> Worker 
         // Everything in this worker's own store was made by checks that are
         // over: the shared base holds every converted term.
         peak = peak.max(st.num_nodes());
-        forget_check_terms(&mut st, skip);
+        if forget_check_terms(&mut st, skip) {
+            carry.forget_from(E(skip as u32));
+        }
         if let Ok(mut r) = shared.running.lock() {
             r.remove(&key);
         }
@@ -832,12 +840,14 @@ fn hints_of(v: &serde_json::Value) -> R<Hints> {
 /// (`Store::collect` with no roots also drops the store's cached
 /// instantiations of them). Each collection scans those cached instantiations,
 /// so it waits until there are this many such terms.
-const ROLLBACK_MIN: usize = 1 << 16;
+const ROLLBACK_MIN: usize = 1 << 20;
 
-fn forget_check_terms(st: &mut Store, mark: usize) {
-    if st.num_nodes() - mark >= crate::tc::collect_threshold(ROLLBACK_MIN) {
+fn forget_check_terms(st: &mut Store, mark: usize) -> bool {
+    let forget = st.num_nodes() - mark >= crate::tc::collect_threshold(ROLLBACK_MIN);
+    if forget {
         st.collect(E(mark as u32), &[]);
     }
+    forget
 }
 
 fn check_type(tc: &mut TC, ty: E) -> R<L> {

@@ -177,6 +177,8 @@ pub struct TC<'a> {
     pub lparams: Vec<NameId>,
     /// Free variables: type and optional let-value.
     pub lctx: Vec<(E, Option<E>)>,
+    /// Id of the free variable `lctx[0]` (see [`Carry`]).
+    fvar_base: u32,
     infer_cache: FxHashMap<E, E>,
     check_cache: FxHashMap<E, E>,
     whnf_core_cache: FxHashMap<E, E>,
@@ -229,6 +231,44 @@ pub(crate) fn collect_threshold(default: usize) -> usize {
     }
 }
 
+/// What a worker carries from one declaration's check to the next (see
+/// `TC::with_carry`): its cached results. Results about one check's free
+/// variables never match in another, since free variable ids are not reused.
+///
+/// Soundness: such a result holds in every later declaration's environment.
+/// Workers check declarations in increasing order, so every constant a
+/// carried result was computed with stays visible; constants never change;
+/// and universe parameters are checked against the declaration's own, so
+/// results about terms with universe parameters are only carried to a
+/// declaration with the same parameters. Results computed while a proof
+/// that was not kept was left folded are not carried at all (see
+/// `crate::check::run_worker`): they could be weaker than the truth, and a
+/// later failure built on them would not be reported as a resource error.
+/// Only positive equality results are carried.
+#[derive(Default)]
+pub struct Carry {
+    lparams: Vec<NameId>,
+    /// The next free variable id: a worker never reuses one, so cached
+    /// results about one check's free variables never match another's.
+    next_fvar: u32,
+    infer: FxHashMap<E, E>,
+    check: FxHashMap<E, E>,
+    whnf_core: FxHashMap<E, E>,
+    whnf: FxHashMap<E, E>,
+    eq: FxHashSet<(E, E)>,
+}
+
+impl Carry {
+    /// Forget every entry that mentions a term from `w` on (those terms are
+    /// about to be collected).
+    pub fn forget_from(&mut self, w: E) {
+        for m in [&mut self.infer, &mut self.check, &mut self.whnf_core, &mut self.whnf] {
+            m.retain(|&k, &mut v| k < w && v < w);
+        }
+        self.eq.retain(|&(a, b)| a < w && b < w);
+    }
+}
+
 /// Where a reduction started (see `TC::region`).
 #[derive(Clone, Copy)]
 struct Region {
@@ -246,6 +286,7 @@ impl<'a> TC<'a> {
             local: FxHashMap::default(),
             lparams,
             lctx: Vec::new(),
+            fvar_base: 0,
             infer_cache: FxHashMap::default(),
             check_cache: FxHashMap::default(),
             whnf_core_cache: FxHashMap::default(),
@@ -267,6 +308,41 @@ impl<'a> TC<'a> {
                 n => n,
             },
         }
+    }
+
+    /// A type checker that starts with the results `carry` holds (see
+    /// [`Carry`]).
+    pub fn with_carry(st: &'a mut Store, env: &'a KEnv, lparams: Vec<NameId>, carry: Carry) -> Self {
+        // Results about terms with universe parameters were checked against
+        // the previous declaration's parameters.
+        let carry =
+            if carry.lparams == lparams { carry } else { Carry { next_fvar: carry.next_fvar, ..Carry::default() } };
+        let mut tc = TC::new(st, env, lparams);
+        tc.fvar_base = carry.next_fvar;
+        tc.infer_cache = carry.infer;
+        tc.check_cache = carry.check;
+        tc.whnf_core_cache = carry.whnf_core;
+        tc.whnf_cache = carry.whnf;
+        tc.eq_cache = carry.eq;
+        tc
+    }
+
+    /// What to carry to the next declaration's check (see [`Carry`]).
+    pub fn into_carry(self) -> Carry {
+        Carry {
+            next_fvar: self.fvar_base + self.lctx.len() as u32,
+            lparams: self.lparams,
+            infer: self.infer_cache,
+            check: self.check_cache,
+            whnf_core: self.whnf_core_cache,
+            whnf: self.whnf_cache,
+            eq: self.eq_cache,
+        }
+    }
+
+    /// The type and value of free variable `id`.
+    pub fn local_decl(&self, id: u32) -> &(E, Option<E>) {
+        &self.lctx[(id - self.fvar_base) as usize]
     }
 
     pub fn get_const(&self, n: NameId) -> Option<CRef<'a>> {
@@ -318,7 +394,7 @@ impl<'a> TC<'a> {
     }
 
     pub fn fresh_fvar(&mut self, ty: E, val: Option<E>) -> E {
-        let id = self.lctx.len() as u32;
+        let id = self.fvar_base + self.lctx.len() as u32;
         self.lctx.push((ty, val));
         self.st.mk(Node::FVar(id))
     }
@@ -335,7 +411,7 @@ impl<'a> TC<'a> {
         let ids: Vec<u32> = fvars.iter().map(|&f| self.fvar_id(f)).collect();
         let mut r = self.st.abstract_fvars(body, &ids);
         for k in (0..ids.len()).rev() {
-            let ty = self.lctx[ids[k] as usize].0;
+            let ty = self.local_decl(ids[k]).0;
             let d = self.st.abstract_fvars(ty, &ids[..k]);
             r = self.st.mk(if pi { Node::Pi(d, r) } else { Node::Lam(d, r) });
         }
@@ -357,7 +433,7 @@ impl<'a> TC<'a> {
         self.burn()?;
         let t = match self.st.node(e) {
             Node::BVar(_) => return Err("unexpected loose bound variable".into()),
-            Node::FVar(i) => self.lctx[i as usize].0,
+            Node::FVar(i) => self.local_decl(i).0,
             Node::Sort(l) => {
                 self.check_level(l)?;
                 let s = self.st.succ(l);
@@ -575,7 +651,7 @@ impl<'a> TC<'a> {
             }
             Node::Const(..) => return Ok(e),
             Node::FVar(i) => {
-                return match self.lctx[i as usize].1 {
+                return match self.local_decl(i).1 {
                     Some(v) => self.whnf_core(v),
                     None => Ok(e),
                 };
