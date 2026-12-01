@@ -330,7 +330,8 @@ impl Store {
         keep.sort_unstable();
         let kept: Vec<(E, Node)> = keep.iter().map(|&x| (x, self.node(x))).collect();
         let from = (w.0 - self.nb) as usize;
-        self.own.truncate(from);        let mut moved: FxHashMap<E, E> = FxHashMap::default();
+        self.own.truncate(from);
+        let mut moved: FxHashMap<E, E> = FxHashMap::default();
         let m = |moved: &FxHashMap<E, E>, e: E| if e < w { e } else { moved[&e] };
         for (old, n) in kept {
             let n = match n {
