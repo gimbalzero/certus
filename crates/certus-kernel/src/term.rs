@@ -79,14 +79,14 @@ fn node_hash(n: &Node) -> u64 {
 }
 
 impl Tables {
-    /// Position of `n` in `nodes`, if it is there.
+    /// Position of `n`, which hashes to `h`, in `nodes`, if it is there.
     #[inline]
-    fn find(&self, n: &Node) -> Option<u32> {
-        self.map.find(node_hash(n), |&i| self.nodes[i as usize] == *n).copied()
+    fn find_h(&self, h: u64, n: &Node) -> Option<u32> {
+        self.map.find(h, |&i| self.nodes[i as usize] == *n).copied()
     }
 
-    /// Append `n`, which is not there yet, and index it.
-    fn push(&mut self, n: Node, info: Info) {
+    /// Append `n`, which is not there yet and hashes to `h`, and index it.
+    fn push(&mut self, n: Node, info: Info, h: u64) {
         let i = u32::try_from(self.nodes.len()).expect("term store full");
         grow(&mut self.nodes);
         grow(&mut self.info);
@@ -99,7 +99,7 @@ impl Tables {
         };
         self.info.push(lbr | u32::from(info.has_fvar) << 30 | u32::from(info.has_lparam) << 31);
         let nodes = &self.nodes;
-        self.map.insert_unique(node_hash(&n), i, |&j| node_hash(&nodes[j as usize]));
+        self.map.insert_unique(h, i, |&j| node_hash(&nodes[j as usize]));
     }
 
     #[inline(always)]
@@ -330,8 +330,7 @@ impl Store {
         keep.sort_unstable();
         let kept: Vec<(E, Node)> = keep.iter().map(|&x| (x, self.node(x))).collect();
         let from = (w.0 - self.nb) as usize;
-        self.own.truncate(from);
-        let mut moved: FxHashMap<E, E> = FxHashMap::default();
+        self.own.truncate(from);        let mut moved: FxHashMap<E, E> = FxHashMap::default();
         let m = |moved: &FxHashMap<E, E>, e: E| if e < w { e } else { moved[&e] };
         for (old, n) in kept {
             let n = match n {
@@ -568,7 +567,7 @@ impl Store {
 
     /// `n`, if it is interned in the base.
     #[inline(never)]
-    fn in_base(&self, n: Node) -> Option<E> {
+    fn in_base(&self, n: Node, h: u64) -> Option<E> {
         let b = |e: E| e.0 < self.nb;
         let parts_in_base = match n {
             Node::BVar(_) | Node::FVar(_) => true,
@@ -580,23 +579,25 @@ impl Store {
             Node::Str(i) => i < self.strb,
             Node::Proj(_, _, x) => b(x),
         };
-        if parts_in_base { self.base.find(&n).map(E) } else { None }
+        if parts_in_base { self.base.find_h(h, &n).map(E) } else { None }
     }
 
     pub fn mk(&mut self, n: Node) -> E {
+        // Hashed once, for both indexes.
+        let h = node_hash(&n);
         if self.nb != 0
-            && let Some(e) = self.in_base(n)
+            && let Some(e) = self.in_base(n, h)
         {
             return e;
         }
-        if let Some(i) = self.own.find(&n) {
+        if let Some(i) = self.own.find_h(h, &n) {
             return E(self.nb + i);
         }
         let info = self.node_info(n);
         let id = self.nb as usize + self.own.nodes.len();
         // Ids stay below `u32::MAX`, so that `id + 1` fits too.
         let e = E(u32::try_from(id).ok().filter(|&i| i < u32::MAX).expect("term store full"));
-        self.own.push(n, info);
+        self.own.push(n, info, h);
         e
     }
 
