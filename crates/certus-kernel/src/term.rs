@@ -114,8 +114,16 @@ impl Tables {
 
     /// Forget the nodes from position `from` on (their index entries first).
     fn truncate(&mut self, from: usize) {
-        for i in from..self.nodes.len() {
-            self.unindex(i as u32);
+        let gone = self.nodes.len() - from;
+        if from == 0 {
+            self.map.clear();
+        } else if gone >= from / 2 {
+            // One pass over the index beats a lookup per forgotten node.
+            self.map.retain(|&mut i| (i as usize) < from);
+        } else {
+            for i in from..self.nodes.len() {
+                self.unindex(i as u32);
+            }
         }
         self.nodes.truncate(from);
         self.info.truncate(from);
