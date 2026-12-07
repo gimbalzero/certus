@@ -439,6 +439,18 @@ impl<'s> Checker<'s> {
         let jobs = self.jobs.clamp(1, n_todo.max(1));
         let outs = std::thread::scope(|s| {
             let shared = &shared;
+            let mut hs = Vec::new();
+            if n_todo > 0 {
+                for w in 0..jobs {
+                    let st = Store::on(&base);
+                    match spawn_checker(s, format!("certus-stream-{w}"), move || run_worker(shared, st, skip)) {
+                        Ok(h) => hs.push(h),
+                        // One worker can drain the batch, but zero cannot check it.
+                        Err(e) if hs.is_empty() => return Err(e),
+                        Err(_) => break,
+                    }
+                }
+            }
             if progress {
                 let (done, todo_names, name_of) = (&done, &todo_names, &name_of);
                 s.spawn(move || {
@@ -461,22 +473,19 @@ impl<'s> Checker<'s> {
                     }
                 });
             }
-            let mut hs = Vec::new();
-            if n_todo > 0 {
-                for w in 0..jobs {
-                    let st = Store::on(&base);
-                    if let Ok(h) = spawn_checker(s, format!("certus-stream-{w}"), move || run_worker(shared, st, skip))
-                    {
-                        hs.push(h);
-                    }
-                }
-            }
             let outs =
                 hs.into_iter().map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect::<Vec<_>>();
             done.store(true, std::sync::atomic::Ordering::Relaxed);
-            outs
+            Ok(outs)
         });
         drop(shared);
+        let outs = match outs {
+            Ok(outs) => outs,
+            Err(e) => {
+                self.failure = Some((self.batch_pos, e));
+                return;
+            }
+        };
         for w in &outs {
             if let Some((p, e)) = &w.failure
                 && self.failure.as_ref().is_none_or(|(q, _)| p < q)
