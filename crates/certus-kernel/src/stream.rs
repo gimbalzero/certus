@@ -237,6 +237,7 @@ struct Checker<'s> {
     failure: Option<(usize, CheckError)>,
     kinds: FxHashMap<&'static str, usize>,
     peak_nodes: usize,
+    max_workers: usize,
     batches: usize,
     times: Vec<(String, Duration)>,
     progress: bool,
@@ -413,7 +414,6 @@ impl<'s> Checker<'s> {
     /// declarations can need.
     fn flush(&mut self, seen: &Streamed) {
         self.batches += 1;
-        self.peak_nodes = self.peak_nodes.max(self.st.num_nodes());
         let todo = std::mem::take(&mut self.todo);
         self.n_todo = 0;
         let n_todo = todo.iter().filter(|t| t.is_some()).count();
@@ -486,6 +486,10 @@ impl<'s> Checker<'s> {
                 return;
             }
         };
+        self.max_workers = self.max_workers.max(outs.len());
+        // Count shared terms once and estimate the batch peak from each worker's peak.
+        let batch_nodes = skip + outs.iter().map(|w| w.term_nodes).sum::<usize>();
+        self.peak_nodes = self.peak_nodes.max(batch_nodes);
         for w in &outs {
             if let Some((p, e)) = &w.failure
                 && self.failure.as_ref().is_none_or(|(q, _)| p < q)
@@ -914,6 +918,7 @@ pub fn check_stream_with(open: &Open, jobs: usize, batch_todos: usize) -> Result
         failure: None,
         kinds: FxHashMap::default(),
         peak_nodes: 0,
+        max_workers: 0,
         batches: 0,
         times: Vec::new(),
         progress: std::env::var_os("CERTUS_PROGRESS").is_some(),
@@ -1005,7 +1010,7 @@ pub fn check_stream_with(open: &Open, jobs: usize, batch_todos: usize) -> Result
         slowest: c.times,
         term_nodes: c.peak_nodes,
         native_nat_ops: c.builtins.nat_ops.len(),
-        threads: jobs,
+        threads: c.max_workers,
         from_cache: 0,
     })
 }
