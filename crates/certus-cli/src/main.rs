@@ -25,11 +25,14 @@ USAGE:
         of a constant. --raw shows every argument, instance and universe level
         instead of notation such as `a + b`.
 
-    certus check <export.ndjson> [<Decl.Name>...] [--jobs N]
+    certus check <export.ndjson> [<Decl.Name>...] [--jobs N] [--stream]
         Type-check declarations with the Certus kernel. With names, check
         exactly what those declarations depend on; without, check everything.
         --jobs N: use N threads (default: all cores); the verdict is the same
         for every N.
+        --stream: check a large export in two passes, retaining terms needed
+        by later batches. Omit declaration names and --report. This mode
+        bypasses the verdict cache.
         Accepted declarations are remembered in a verdict cache, keyed on
         their content and everything they depend on, so an unchanged
         declaration is not checked again, and an export accepted before, byte
