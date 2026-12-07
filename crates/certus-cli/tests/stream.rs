@@ -7,7 +7,9 @@ fn check_stream(path: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_certus"))
         .arg("check")
         .arg(path)
-        .args(["--stream", "--jobs", "1"])
+        .args(["--stream", "--jobs", "4"])
+        .env("CERTUS_STREAM_BATCH", "1")
+        .env_remove("CERTUS_PROGRESS")
         .env_remove("CERTUS_EXTRACT")
         .output()
         .expect("run certus")
@@ -27,6 +29,9 @@ fn checks_plain_and_zstd_exports_in_streaming_mode() {
     for output in [plain, zipped] {
         assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
         let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.starts_with("OK: 83 declarations type-checked") && stdout.contains("streaming"), "{stdout}");
+        assert!(
+            stdout.starts_with("OK: 83 declarations type-checked") && stdout.contains("on 1 thread, streaming"),
+            "{stdout}"
+        );
     }
 }

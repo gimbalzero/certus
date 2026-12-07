@@ -469,13 +469,17 @@ fn stream_check(path: &str, jobs: usize) -> Result<Result<(), String>, String> {
     };
     let kinds: Vec<String> = r.by_kind.iter().map(|(k, n)| format!("{n} {k}")).collect();
     println!(
-        "OK: {} declarations type-checked in {:.3} s on {} threads, streaming ({})",
+        "OK: {} declarations type-checked in {:.3} s on {} thread{}, streaming ({})",
         r.checked,
         r.time.as_secs_f64(),
         r.threads,
+        if r.threads == 1 { "" } else { "s" },
         kinds.join(", ")
     );
-    println!("peak term nodes: {}; Nat operations verified for native arithmetic: {}", r.term_nodes, r.native_nat_ops);
+    println!(
+        "estimated peak term nodes: {}; Nat operations verified for native arithmetic: {}",
+        r.term_nodes, r.native_nat_ops
+    );
     for (n, t) in &r.slowest {
         println!("  {:>9.3} ms  {n}", t.as_secs_f64() * 1e3);
     }
