@@ -416,7 +416,6 @@ impl<'s> Checker<'s> {
         self.peak_nodes = self.peak_nodes.max(self.st.num_nodes());
         let todo = std::mem::take(&mut self.todo);
         self.n_todo = 0;
-        let t_check = Instant::now();
         let n_todo = todo.iter().filter(|t| t.is_some()).count();
         let first_failure = self.failure.as_ref().map_or(usize::MAX, |(p, _)| *p);
         let name_of = |n: NameId| name_string(seen.names, n);
@@ -435,9 +434,9 @@ impl<'s> Checker<'s> {
         };
         let todo_names: FxHashMap<usize, NameId> = decl_names.iter().copied().collect();
         let progress = self.progress;
-        let done = std::sync::atomic::AtomicBool::new(false);
         let jobs = self.jobs.clamp(1, n_todo.max(1));
-        let outs = std::thread::scope(|s| {
+        let t_check = Instant::now();
+        let result = std::thread::scope(|s| {
             let shared = &shared;
             let mut hs = Vec::new();
             if n_todo > 0 {
@@ -451,16 +450,13 @@ impl<'s> Checker<'s> {
                     }
                 }
             }
-            if progress {
-                let (done, todo_names, name_of) = (&done, &todo_names, &name_of);
+            let reporter = if progress && !hs.is_empty() {
+                let (stop, wait) = std::sync::mpsc::channel::<()>();
+                let (todo_names, name_of) = (&todo_names, &name_of);
                 s.spawn(move || {
-                    let mut ticks = 0u32;
-                    while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_millis(500));
-                        ticks += 1;
-                        if ticks % 30 != 0 {
-                            continue;
-                        }
+                    // Dropping the sender wakes the reporter as soon as the batch ends.
+                    while wait.recv_timeout(Duration::from_secs(15)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    {
                         if let Ok(r) = shared.running.lock() {
                             for (pos, since) in r.values() {
                                 let secs = since.elapsed().as_secs_f64();
@@ -472,15 +468,19 @@ impl<'s> Checker<'s> {
                         }
                     }
                 });
-            }
+                Some(stop)
+            } else {
+                None
+            };
             let outs =
                 hs.into_iter().map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect::<Vec<_>>();
-            done.store(true, std::sync::atomic::Ordering::Relaxed);
-            Ok(outs)
+            let checked_in = t_check.elapsed();
+            drop(reporter);
+            Ok((outs, checked_in))
         });
         drop(shared);
-        let outs = match outs {
-            Ok(outs) => outs,
+        let (outs, checked_in) = match result {
+            Ok(result) => result,
             Err(e) => {
                 self.failure = Some((self.batch_pos, e));
                 return;
@@ -512,8 +512,7 @@ impl<'s> Checker<'s> {
         self.times.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
         self.times.truncate(5);
         self.st = Store::unfreeze(base).unwrap_or_else(|_| panic!("the workers have finished"));
-        let checked_in = t_check.elapsed();
-        let utilization = busy.as_secs_f64() / (checked_in.as_secs_f64() * jobs as f64).max(1e-9);
+        let utilization = busy.as_secs_f64() / (checked_in.as_secs_f64() * outs.len() as f64).max(1e-9);
         let t_compact = Instant::now();
         self.compact();
         self.phase[1] += checked_in;
