@@ -23,3 +23,14 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+
+  minimum-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test the declared minimum Rust version
+        run: |
+          rust_version="$(sed -n 's/^rust-version = "\([^"]*\)"$/\1/p' Cargo.toml)"
+          test -n "$rust_version"
+          rustup toolchain install "$rust_version" --profile minimal
+          cargo "+$rust_version" test --locked
