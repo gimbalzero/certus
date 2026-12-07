@@ -187,22 +187,22 @@ impl<'a> Printer<'a> {
 
         let mut at = false;
         let mut shown: Vec<ExprId> = args.clone();
-        if self.opts.notation {
-            if let Expr::Const { name, .. } = &env.exprs[head as usize] {
-                if let Some(s) = self.notation(*name, &args, ctx, req, rightmost) {
-                    return s;
-                }
-                // Hide implicit and instance arguments when an explicit one follows them.
-                let bis = self.const_binders(*name);
-                let explicit = |i: usize| bis.get(i).is_none_or(|b| *b == BinderInfo::Default);
-                let last_explicit = (0..args.len()).rev().find(|&i| explicit(i));
-                let hidden: Vec<usize> = (0..args.len()).filter(|&i| !explicit(i)).collect();
-                if !hidden.is_empty() {
-                    if hidden.iter().all(|&i| last_explicit.is_some_and(|l| i < l)) {
-                        shown = (0..args.len()).filter(|&i| explicit(i)).map(|i| args[i]).collect();
-                    } else {
-                        at = true;
-                    }
+        if self.opts.notation
+            && let Expr::Const { name, .. } = &env.exprs[head as usize]
+        {
+            if let Some(s) = self.notation(*name, &args, ctx, req, rightmost) {
+                return s;
+            }
+            // Hide implicit and instance arguments when an explicit one follows them.
+            let bis = self.const_binders(*name);
+            let explicit = |i: usize| bis.get(i).is_none_or(|b| *b == BinderInfo::Default);
+            let last_explicit = (0..args.len()).rev().find(|&i| explicit(i));
+            let hidden: Vec<usize> = (0..args.len()).filter(|&i| !explicit(i)).collect();
+            if !hidden.is_empty() {
+                if hidden.iter().all(|&i| last_explicit.is_some_and(|l| i < l)) {
+                    shown = (0..args.len()).filter(|&i| explicit(i)).map(|i| args[i]).collect();
+                } else {
+                    at = true;
                 }
             }
         }
